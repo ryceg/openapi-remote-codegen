@@ -873,6 +873,29 @@ describe('parseOpenApiSpec', () => {
     }
   });
 
+  it('binds a body of any JSON (JsonDocument, JsonElement) to the any the client declares', () => {
+    const spec = createSpec({
+      paths: {
+        '/api/v4/connectors/{name}': {
+          put: {
+            tags: ['V4 Connectors'],
+            operationId: 'Connectors_Save',
+            'x-remote-type': 'command',
+            parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' } }],
+            requestBody: {
+              required: true,
+              content: { 'application/json': { schema: {} } },
+            },
+            responses: { '204': { description: 'No content' } },
+          } as any,
+        },
+      },
+    });
+
+    const op = parseOpenApiSpec(spec).operations[0];
+    expect(op.inlineRequestBody).toEqual({ zodSchema: 'z.unknown()', tsType: 'any' });
+  });
+
   describe('dateTimeType', () => {
     function arrayBodySpec(items: OpenAPIV3.SchemaObject): OpenAPIV3.Document {
       return createSpec({

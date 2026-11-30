@@ -263,7 +263,21 @@ function parseRequestBody(
     }
   }
 
+  // A schema that constrains nothing is any JSON (.NET's JsonDocument or JsonElement), which the
+  // client declares as any. Skipping it would drop the body from the call.
+  if (isAnyJsonSchema(schemaObj)) {
+    return { schema: '', isArray: false, required, inline: { zodSchema: 'z.unknown()', tsType: 'any' } };
+  }
+
   return undefined;
+}
+
+const constrainingKeywords = [
+  'type', 'properties', 'additionalProperties', 'items', 'allOf', 'oneOf', 'anyOf', 'not', 'enum',
+] as const;
+
+function isAnyJsonSchema(schema: OpenAPIV3.SchemaObject): boolean {
+  return constrainingKeywords.every(keyword => !(keyword in schema));
 }
 
 /**
