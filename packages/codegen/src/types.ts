@@ -38,6 +38,8 @@ export interface OperationInfo {
   parameters: ParameterInfo[];
   requestBodySchema?: string;
   requestBodyRequired?: boolean;
+  /** The request body's `x-name`, which NSwag names the client method's body parameter after */
+  requestBodyName?: string;
   isArrayBody?: boolean;
   /** Inline request body for schemas that don't have a named $ref (e.g., Dictionary<string, string>) */
   inlineRequestBody?: InlineRequestBody;

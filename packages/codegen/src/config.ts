@@ -44,8 +44,14 @@ export interface ErrorHandling {
   /**
    * Function that takes a human-readable function name and returns the code for
    * every status the 401 and 403 arms leave unhandled.
+   *
+   * The second argument is the statement that logs the error. Place it in the
+   * branch that handles an unexpected error, and the statuses the arm forwards
+   * are not logged. It must appear verbatim: when the code does not contain it
+   * exactly, a transformed copy such as `logError.replace(...)` included, it is
+   * emitted ahead of the arm as well, and every status but 401 and 403 is logged.
    */
-  on500: (functionName: string) => string;
+  on500: (functionName: string, logError: string) => string;
   /**
    * Statuses the default {@link on500} arm rethrows under their own status,
    * carrying the server's message; every other status becomes a 500. Baked into
@@ -84,6 +90,13 @@ export interface GeneratorConfig {
   errorHandling: ErrorHandling;
   /** Path to the NSwag-generated client module (used in ApiClient imports). Default: './generated/api-client' */
   nswagClientPath: string;
+  /**
+   * The NSwag client's `.ts` source or `.d.ts` declarations, relative to the
+   * working directory. Each generated call binds its arguments to the client
+   * method's parameters by name, read from this file. Default: `nswagClientPath`
+   * resolved from the ApiClient wrapper, as its import of it is.
+   */
+  nswagClientSource: string | undefined;
   /**
    * How the generated HTTP client represents a `format: date-time` value; set it to
    * the NSwag client's own `dateTimeType`. `'Date'` validates date-time parameters
@@ -140,6 +153,7 @@ const DEFAULTS: GeneratorConfig = {
   clientAccess: 'getRequestEvent().locals.apiClient',
   errorHandling: DEFAULT_ERROR_HANDLING,
   nswagClientPath: './generated/api-client',
+  nswagClientSource: undefined,
   dateTimeType: 'Date',
   typedSchemas: false,
 };
@@ -166,6 +180,7 @@ export function resolveConfig(user: UserConfig): GeneratorConfig {
       ...user.errorHandling,
     },
     nswagClientPath: user.nswagClientPath ?? DEFAULTS.nswagClientPath,
+    nswagClientSource: user.nswagClientSource ?? DEFAULTS.nswagClientSource,
     dateTimeType: user.dateTimeType ?? DEFAULTS.dateTimeType,
     typedSchemas: user.typedSchemas ?? DEFAULTS.typedSchemas,
   };

@@ -6,3 +6,5 @@ export { parseOpenApiSpec } from './parser.js';
 export type { ParsedSpec, OperationInfo, ParameterInfo, RemoteType, InlineRequestBody } from './types.js';
 export { generateRemoteFunctions } from './generators/remote-functions.js';
 export { generateApiClient } from './generators/api-client.js';
+export { locateClientSource, readClientSignatures } from './utils/nswag-client.js';
+export type { ClientSignatures } from './utils/nswag-client.js';

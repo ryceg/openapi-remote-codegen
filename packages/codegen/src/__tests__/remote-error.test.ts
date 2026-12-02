@@ -6,6 +6,7 @@ import { generateRemoteFunctions } from '../generators/remote-functions.js';
 import { generateRemoteErrorFile } from '../generators/remote-error.js';
 import { resolveConfig } from '../config.js';
 import type { OperationInfo, ParsedSpec } from '../types.js';
+import { clientInDeclarationOrder } from './fixtures/client.js';
 
 const parsed: ParsedSpec = {
   operations: [
@@ -26,12 +27,12 @@ const parsed: ParsedSpec = {
 
 describe('shared error module emission', () => {
   it('emits remote-error.generated.ts alongside the tag files', () => {
-    const files = generateRemoteFunctions(parsed, resolveConfig({}));
+    const files = generateRemoteFunctions(parsed, resolveConfig({}), clientInDeclarationOrder(parsed));
     expect(files.has('remote-error.generated.ts')).toBe(true);
   });
 
   it('delegates the catch block to the shared helpers', () => {
-    const content = generateRemoteFunctions(parsed, resolveConfig({}))
+    const content = generateRemoteFunctions(parsed, resolveConfig({}), clientInDeclarationOrder(parsed))
       .get('foods.generated.remote.ts')!;
 
     expect(content).toContain("import { remoteErrorMessage, translateRemoteError } from './remote-error.generated.js';");
@@ -47,7 +48,7 @@ describe('shared error module emission', () => {
         on403: "throw error(403, 'Forbidden')",
         on500: (fn) => `throw error(500, 'Failed to ${fn}')`,
       },
-    }));
+    }), clientInDeclarationOrder(parsed));
 
     expect(files.has('remote-error.generated.ts')).toBe(false);
     expect(files.get('foods.generated.remote.ts')!).not.toContain('remote-error.generated.js');
@@ -63,7 +64,7 @@ describe('shared error module emission', () => {
         ].join('\n'),
         on500: (fn) => `throw error(500, 'Failed to ${fn}')`,
       },
-    }));
+    }), clientInDeclarationOrder(parsed));
 
     expect(files.has('remote-error.generated.ts')).toBe(false);
     expect(files.get('foods.generated.remote.ts')!).not.toContain('remote-error.generated.js');
@@ -75,7 +76,7 @@ describe('shared error module emission', () => {
         on403: "throw error(403, remoteErrorMessage(err, 'Nope'))",
         on500: (fn) => `throw error(500, 'Failed to ${fn}')`,
       },
-    })).get('foods.generated.remote.ts')!;
+    }), clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
 
     expect(content).toContain("import { remoteErrorMessage } from './remote-error.generated.js';");
     expect(content).not.toContain('translateRemoteError');

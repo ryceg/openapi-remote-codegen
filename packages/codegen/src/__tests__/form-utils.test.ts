@@ -6,6 +6,7 @@ import { generateRemoteFunctions } from '../generators/remote-functions.js';
 import { resolveConfig } from '../config.js';
 import type { ParsedSpec } from '../types.js';
 import { z } from 'zod';
+import { clientInDeclarationOrder } from './fixtures/client.js';
 
 // Executes the emitted form-utils module rather than string-matching it: the consumer
 // contract is that SvelteKit's convert_formdata output (arrays for `name[]` fields,
@@ -36,7 +37,7 @@ describe.each([
       ],
       tags: ['Signups'],
     };
-    const files = generateRemoteFunctions(parsed, resolveConfig({ typedSchemas }));
+    const files = generateRemoteFunctions(parsed, resolveConfig({ typedSchemas }), clientInDeclarationOrder(parsed));
     const content = files.get('form-utils.generated.ts');
     if (!content) throw new Error('form-utils.generated.ts was not emitted');
     writeFileSync(emittedPath, content);

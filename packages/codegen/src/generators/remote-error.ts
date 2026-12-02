@@ -21,7 +21,7 @@ export function remoteErrorExportsUsedBy(config: GeneratorConfig): string[] {
     resolveOn401(errorHandling.on401, 'command'),
     resolveOn401(errorHandling.on401, 'form'),
     errorHandling.on403,
-    errorHandling.on500('operation'),
+    errorHandling.on500('operation', "console.error('Error in client.operation:', err)"),
   ];
   return EXPORTS.filter(name => {
     const call = new RegExp(String.raw`\b${name}\s*\(`);

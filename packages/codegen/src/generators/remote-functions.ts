@@ -7,7 +7,14 @@ import {
   refreshThunks,
   type FileInvalidationPlan,
 } from '../utils/invalidation.js';
-import { getClientPropertyName } from '../utils/client-mapping.js';
+import {
+  getClientBodyParameterName,
+  getClientClassName,
+  getClientParameterName,
+  getClientPropertyName,
+  getMethodName,
+} from '../utils/client-mapping.js';
+import { clientMethodKey, type ClientSignatures } from '../utils/nswag-client.js';
 import { dateTimeZodSchema } from '../utils/date-time.js';
 import {
   REMOTE_ERROR_FILE,
@@ -26,7 +33,16 @@ export const SHARED_MODULE_FILES: readonly string[] = [
   REMOTE_ERROR_FILE,
 ];
 
-export function generateRemoteFunctions(parsed: ParsedSpec, config: GeneratorConfig): Map<string, string> {
+/**
+ * The generated files by name. Every call into the NSwag client binds its
+ * arguments by name to the method's parameters, read from `client`; an
+ * operation whose values and parameters do not match name for name throws.
+ */
+export function generateRemoteFunctions(
+  parsed: ParsedSpec,
+  config: GeneratorConfig,
+  client: ClientSignatures,
+): Map<string, string> {
   const fileContents = new Map<string, string>();
 
   // Group operations by tag
@@ -54,7 +70,7 @@ export function generateRemoteFunctions(parsed: ParsedSpec, config: GeneratorCon
     anyTagRefreshes ||= invalidation.usesRequested;
 
     const fileName = `${tagToFileName(tag)}.generated.remote.ts`;
-    fileContents.set(fileName, generateTagFile(operations, tag, invalidation, config));
+    fileContents.set(fileName, generateTagFile(operations, tag, invalidation, config, client));
   }
 
   if (anyTagRefreshes) {
@@ -198,6 +214,7 @@ function generateTagFile(
   tag: string,
   invalidation: FileInvalidationPlan,
   config: GeneratorConfig,
+  client: ClientSignatures,
 ): string {
   const schemaImports = new Set<string>();
   const typeImports = new Set<string>();
@@ -225,7 +242,7 @@ function generateTagFile(
     : '';
 
   const functions = operations
-    .map(op => generateFunction(op, tag, invalidation, config))
+    .map(op => generateFunction(op, tag, invalidation, config, client))
     .join('\n\n');
 
   // Build apiTypes import line with both value imports (enums) and type imports (DTOs).
@@ -302,10 +319,11 @@ function generateFunction(
   tag: string,
   invalidation: FileInvalidationPlan,
   config: GeneratorConfig,
+  client: ClientSignatures,
 ): string {
   const functionName = operationIdToFunctionName(op.operationId);
   const clientProperty = op.clientPropertyName ?? getClientPropertyName(tag);
-  const methodName = getMethodName(op.operationId, tag);
+  const methodName = getMethodName(op.operationId);
   const refreshCalls = generateRefreshCalls(op, functionName, invalidation);
 
   if (op.isFileUpload) {
@@ -316,15 +334,16 @@ function generateFunction(
     return generateUrlEncodedFunction(op, functionName, clientProperty, methodName, refreshCalls, config);
   }
 
+  const mapping = buildParameterMapping(op, config, client);
   if (op.remoteType === 'query') {
     if (op.isBatch) {
-      return generateBatchQueryFunction(op, functionName, clientProperty, methodName, config);
+      return generateBatchQueryFunction(op, mapping, functionName, clientProperty, methodName, config);
     }
-    return generateQueryFunction(op, functionName, clientProperty, methodName, config);
+    return generateQueryFunction(op, mapping, functionName, clientProperty, methodName, config);
   } else if (op.remoteType === 'form') {
-    return generateMutationFunction(op, functionName, clientProperty, methodName, refreshCalls, 'form', config);
+    return generateMutationFunction(op, mapping, functionName, clientProperty, methodName, refreshCalls, 'form', config);
   } else {
-    return generateMutationFunction(op, functionName, clientProperty, methodName, refreshCalls, 'command', config);
+    return generateMutationFunction(op, mapping, functionName, clientProperty, methodName, refreshCalls, 'command', config);
   }
 }
 
@@ -352,12 +371,14 @@ function generateCatchBlock(
 ): string {
   const humanName = functionName.replace(/([A-Z])/g, ' $1').toLowerCase().trim();
   const on401 = resolveOn401(config.errorHandling.on401, kind);
+  const logError = `console.error('Error in ${clientProperty}.${methodName}:', err)`;
+  const on500 = config.errorHandling.on500(humanName, logError);
+  const logAhead = on500.includes(logError) ? '' : `\n    ${logError};`;
   return `  } catch (err) {
     const status = (err as any)?.status;
     if (status === 401) { ${on401}; }
-    if (status === 403) { ${config.errorHandling.on403}; }
-    console.error('Error in ${clientProperty}.${methodName}:', err);
-    ${config.errorHandling.on500(humanName)};
+    if (status === 403) { ${config.errorHandling.on403}; }${logAhead}
+    ${on500};
   }`;
 }
 
@@ -367,12 +388,12 @@ function generateClientAccess(config: GeneratorConfig): string {
 
 function generateQueryFunction(
   op: OperationInfo,
+  { schemaArg, paramList, apiCallArgs }: ParameterMapping,
   functionName: string,
   clientProperty: string,
   methodName: string,
   config: GeneratorConfig
 ): string {
-  const { schemaArg, paramList, apiCallArgs } = buildParameterMapping(op, config);
   const comment = op.summary ? `/** ${op.summary} */\n` : '';
   const catchBlock = generateCatchBlock(config, clientProperty, methodName, functionName, 'query');
   const clientAccess = generateClientAccess(config);
@@ -396,12 +417,12 @@ ${catchBlock}
 
 function generateBatchQueryFunction(
   op: OperationInfo,
+  { schemaArg, paramList, apiCallArgs }: ParameterMapping,
   functionName: string,
   clientProperty: string,
   methodName: string,
   config: GeneratorConfig
 ): string {
-  const { schemaArg, paramList, apiCallArgs } = buildParameterMapping(op, config);
   const comment = op.summary ? `/** ${op.summary} */\n` : '';
   const catchBlock = generateCatchBlock(config, clientProperty, methodName, functionName, 'query');
   const clientAccess = generateClientAccess(config);
@@ -427,6 +448,7 @@ ${catchBlock}
 
 function generateMutationFunction(
   op: OperationInfo,
+  { schemaArg, paramList, apiCallArgs }: ParameterMapping,
   functionName: string,
   clientProperty: string,
   methodName: string,
@@ -434,7 +456,6 @@ function generateMutationFunction(
   wrapperName: 'command' | 'form',
   config: GeneratorConfig
 ): string {
-  const { schemaArg, paramList, apiCallArgs } = buildParameterMapping(op, config);
 
   const comment = op.summary ? `/** ${op.summary} */\n` : '';
   const catchBlock = generateCatchBlock(config, clientProperty, methodName, functionName, wrapperName);
@@ -647,21 +668,82 @@ function bodyArg(tsType: string, optional: boolean, emptyValue: string, config: 
   return config.typedSchemas ? 'request' : `request as ${tsType}`;
 }
 
-function buildParameterMapping(op: OperationInfo, config: GeneratorConfig): {
+/** What a generated handler validates, the name it binds that to, and the client call it makes. */
+interface ParameterMapping {
   schemaArg: string;
   paramList: string;
   apiCallArgs: string;
+}
+
+/** A value the handler holds, with the client parameter it is for. */
+interface ClientArgument {
+  name: string;
+  value: string;
+}
+
+function buildParameterMapping(op: OperationInfo, config: GeneratorConfig, client: ClientSignatures): ParameterMapping {
+  const { schemaArg, paramList, args } = mapParameters(op, config);
+  return { schemaArg, paramList, apiCallArgs: bindClientArguments(op, args, client) };
+}
+
+/**
+ * The client call's arguments in the order the client method declares its
+ * parameters, each value bound to the parameter of its own name. NSwag puts
+ * required parameters ahead of optional ones, so the order the operation
+ * declares them in is no guide, and two of one type would swap silently.
+ */
+function bindClientArguments(op: OperationInfo, args: ClientArgument[], client: ClientSignatures): string {
+  const method = clientMethodKey(getClientClassName(op.operationId), getMethodName(op.operationId));
+  const parameters = client.get(method);
+  if (!parameters) {
+    throw new Error(`${op.operationId}: the NSwag client has no method ${method}.`);
+  }
+
+  const values = new Map(args.map(a => [a.name, a.value]));
+  const unmatched = [
+    ...parameters.filter(p => !values.has(p)).map(p => `${method} takes '${p}', which the operation does not supply`),
+    ...args.filter(a => !parameters.includes(a.name)).map(a => `the operation supplies '${a.name}', which ${method} does not take`),
+  ];
+  if (values.size !== args.length) unmatched.push('the operation supplies one name twice');
+  if (unmatched.length > 0) {
+    throw new Error(
+      `${op.operationId}: cannot bind its arguments to ${method}(${parameters.join(', ')}) by name: ${unmatched.join('; ')}.`,
+    );
+  }
+
+  return parameters.map(p => values.get(p)!).join(', ');
+}
+
+function pathField(p: ParameterInfo): string {
+  return `${p.name}: ${p.enumName ? `z.enum(${p.enumName})` : 'z.string()'}`;
+}
+
+function queryField(p: ParameterInfo, config: GeneratorConfig): string {
+  const zodType = p.enumName ? `z.enum(${p.enumName})` : getZodTypeForParam(p, config);
+  return `${p.name}: ${zodType}${p.required ? '' : '.optional()'}`;
+}
+
+function clientArgument(p: ParameterInfo, value: string): ClientArgument {
+  return { name: getClientParameterName(p.name), value };
+}
+
+function mapParameters(op: OperationInfo, config: GeneratorConfig): {
+  schemaArg: string;
+  paramList: string;
+  args: ClientArgument[];
 } {
   const pathParams = op.parameters.filter(p => p.in === 'path');
   const queryParams = op.parameters.filter(p => p.in === 'query');
   const hasNamedBody = !!op.requestBodySchema;
   const hasInlineBody = !!op.inlineRequestBody;
   const hasBody = hasNamedBody || hasInlineBody;
+  const bodyName = getClientBodyParameterName(op);
 
   // Single path param only (e.g., GET /trackers/{id})
   if (pathParams.length === 1 && queryParams.length === 0 && !hasBody) {
     const param = pathParams[0];
     const zodType = param.enumName ? `z.enum(${param.enumName})` : 'z.string()';
+    const args = [clientArgument(param, param.name)];
     // form() handlers are invoked with an object decoded from FormData, never a
     // bare scalar, so a top-level scalar schema can never validate and the
     // mutation silently no-ops. Wrap it in an object keyed by the param name.
@@ -669,27 +751,23 @@ function buildParameterMapping(op: OperationInfo, config: GeneratorConfig): {
       return {
         schemaArg: `z.object({ ${param.name}: ${zodType} })`,
         paramList: `{ ${param.name} }`,
-        apiCallArgs: param.name,
+        args,
       };
     }
     return {
       schemaArg: zodType,
       paramList: param.name,
-      apiCallArgs: param.name,
+      args,
     };
   }
 
   // Multiple path params, no request body
   if (pathParams.length > 1 && queryParams.length === 0 && !hasBody) {
-    const fields = pathParams.map(p => {
-      const zodType = p.enumName ? `z.enum(${p.enumName})` : 'z.string()';
-      return `${p.name}: ${zodType}`;
-    });
     const paramNames = pathParams.map(p => p.name);
     return {
-      schemaArg: `z.object({ ${fields.join(', ')} })`,
+      schemaArg: `z.object({ ${pathParams.map(pathField).join(', ')} })`,
       paramList: `{ ${paramNames.join(', ')} }`,
-      apiCallArgs: paramNames.join(', '),
+      args: pathParams.map(p => clientArgument(p, p.name)),
     };
   }
 
@@ -701,13 +779,13 @@ function buildParameterMapping(op: OperationInfo, config: GeneratorConfig): {
       return {
         schemaArg: `z.array(${op.requestBodySchema})`,
         paramList: 'request',
-        apiCallArgs: bodyArg(`${typeName}[]`, false, '[]', config),
+        args: [{ name: bodyName, value: bodyArg(`${typeName}[]`, false, '[]', config) }],
       };
     }
     return {
       schemaArg: bodyOptional ? `${op.requestBodySchema}.optional()` : op.requestBodySchema!,
       paramList: 'request',
-      apiCallArgs: bodyArg(typeName, bodyOptional, '{}', config),
+      args: [{ name: bodyName, value: bodyArg(typeName, bodyOptional, '{}', config) }],
     };
   }
 
@@ -719,94 +797,60 @@ function buildParameterMapping(op: OperationInfo, config: GeneratorConfig): {
     return {
       schemaArg,
       paramList: 'request',
-      apiCallArgs: bodyArg(inline.tsType, bodyOptional, inline.emptyValue ?? '{}', config),
+      args: [{ name: bodyName, value: bodyArg(inline.tsType, bodyOptional, inline.emptyValue ?? '{}', config) }],
     };
   }
 
-  // Path param(s) + named request body
-  if (pathParams.length >= 1 && hasNamedBody) {
-    const typeName = op.requestBodySchema!.replace(/Schema$/, '');
+  // Path and/or query param(s) + request body (named schema, else inline)
+  if (hasBody) {
     const bodyOptional = !op.requestBodyRequired;
-    const pathFields = pathParams.map(p => {
-      const zodType = p.enumName ? `z.enum(${p.enumName})` : 'z.string()';
-      return `${p.name}: ${zodType}`;
-    });
-    const requestField = bodyOptional
-      ? `request: ${op.requestBodySchema}.optional()`
-      : `request: ${op.requestBodySchema}`;
-    const requestArg = bodyArg(typeName, bodyOptional, '{}', config);
-    const paramNames = pathParams.map(p => p.name);
+    const inline = op.inlineRequestBody;
+    const bodySchema = hasNamedBody ? op.requestBodySchema! : inline!.zodSchema;
+    const requestArg = hasNamedBody
+      ? bodyArg(op.requestBodySchema!.replace(/Schema$/, ''), bodyOptional, '{}', config)
+      : bodyArg(inline!.tsType, bodyOptional, inline!.emptyValue ?? '{}', config);
+    const fields = [
+      ...pathParams.map(pathField),
+      ...queryParams.map(p => queryField(p, config)),
+      `request: ${bodySchema}${bodyOptional ? '.optional()' : ''}`,
+    ];
+    const params = [...pathParams, ...queryParams];
     return {
-      schemaArg: `z.object({ ${pathFields.join(', ')}, ${requestField} })`,
-      paramList: `{ ${paramNames.join(', ')}, request }`,
-      apiCallArgs: `${paramNames.join(', ')}, ${requestArg}`,
-    };
-  }
-
-  // Path param(s) + inline request body
-  if (pathParams.length >= 1 && hasInlineBody) {
-    const inline = op.inlineRequestBody!;
-    const bodyOptional = !op.requestBodyRequired;
-    const pathFields = pathParams.map(p => {
-      const zodType = p.enumName ? `z.enum(${p.enumName})` : 'z.string()';
-      return `${p.name}: ${zodType}`;
-    });
-    const requestField = bodyOptional
-      ? `request: ${inline.zodSchema}.optional()`
-      : `request: ${inline.zodSchema}`;
-    const requestArg = bodyArg(inline.tsType, bodyOptional, inline.emptyValue ?? '{}', config);
-    const paramNames = pathParams.map(p => p.name);
-    return {
-      schemaArg: `z.object({ ${pathFields.join(', ')}, ${requestField} })`,
-      paramList: `{ ${paramNames.join(', ')}, request }`,
-      apiCallArgs: `${paramNames.join(', ')}, ${requestArg}`,
+      schemaArg: `z.object({ ${fields.join(', ')} })`,
+      paramList: `{ ${[...params.map(p => p.name), 'request'].join(', ')} }`,
+      args: [...params.map(p => clientArgument(p, p.name)), { name: bodyName, value: requestArg }],
     };
   }
 
   // Path param(s) + query param(s), no body
-  if (pathParams.length >= 1 && queryParams.length > 0 && !hasBody) {
-    const pathFields = pathParams.map(p => {
-      const zodType = p.enumName ? `z.enum(${p.enumName})` : 'z.string()';
-      return `${p.name}: ${zodType}`;
-    });
-    const queryFields = queryParams.map(p => {
-      const zodType = p.enumName ? `z.enum(${p.enumName})` : getZodTypeForParam(p, config);
-      return `${p.name}: ${zodType}${p.required ? '' : '.optional()'}`;
-    });
-    const allFields = [...pathFields, ...queryFields];
-    const pathParamNames = pathParams.map(p => p.name);
-    const queryParamAccess = queryParams.map(p => `params.${p.name}`);
+  if (pathParams.length >= 1 && queryParams.length > 0) {
+    const fields = [...pathParams.map(pathField), ...queryParams.map(p => queryField(p, config))];
     return {
-      schemaArg: `z.object({ ${allFields.join(', ')} })`,
+      schemaArg: `z.object({ ${fields.join(', ')} })`,
       paramList: 'params',
-      apiCallArgs: [...pathParamNames.map(n => `params.${n}`), ...queryParamAccess].join(', '),
+      args: [...pathParams, ...queryParams].map(p => clientArgument(p, `params.${p.name}`)),
     };
   }
 
   // Query params only
-  if (queryParams.length > 0 && !hasBody) {
-    const fields = queryParams.map(p => {
-      const zodType = p.enumName ? `z.enum(${p.enumName})` : getZodTypeForParam(p, config);
-      return `${p.name}: ${zodType}${p.required ? '' : '.optional()'}`;
-    });
-
+  if (queryParams.length > 0) {
     // The object may be omitted only when every field may be; one required
     // param makes the object required, and its fields safe to read directly.
     const anyRequired = queryParams.some(p => p.required);
-    const objectSchema = `z.object({ ${fields.join(', ')} })`;
-    const schemaArg = anyRequired ? objectSchema : `${objectSchema}.optional()`;
-    const paramList = 'params';
+    const objectSchema = `z.object({ ${queryParams.map(p => queryField(p, config)).join(', ')} })`;
     const access = anyRequired ? 'params.' : 'params?.';
-    const apiCallArgs = queryParams.map(p => `${access}${p.name}`).join(', ');
-
-    return { schemaArg, paramList, apiCallArgs };
+    return {
+      schemaArg: anyRequired ? objectSchema : `${objectSchema}.optional()`,
+      paramList: 'params',
+      args: queryParams.map(p => clientArgument(p, `${access}${p.name}`)),
+    };
   }
 
   // No params
   return {
     schemaArg: '',
     paramList: '',
-    apiCallArgs: '',
+    args: [],
   };
 }
 
@@ -832,17 +876,6 @@ function getZodTypeForParam(param: ParameterInfo, config: GeneratorConfig): stri
     return `z.array(${itemZod})`;
   }
   return getZodType(param.type, config);
-}
-
-/**
- * Get the method name from operationId.
- * NSwag generates method names by removing the tag prefix.
- * "Trackers_GetDefinitions" -> "getDefinitions"
- */
-function getMethodName(operationId: string, tag: string): string {
-  const parts = operationId.split('_');
-  const name = parts.length > 1 ? parts.slice(1).join('_') : parts[0];
-  return name.charAt(0).toLowerCase() + name.slice(1);
 }
 
 function generateIndexFile(byTag: Map<string, OperationInfo[]>): string {

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { generateRemoteFunctions } from '../generators/remote-functions.js';
 import { resolveConfig } from '../config.js';
 import type { ParsedSpec } from '../types.js';
+import { clientInDeclarationOrder } from './fixtures/client.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -92,7 +93,7 @@ describe('typed formCoerce input', () => {
   it('is a form payload for a schema holding nulls, dates and unknowns, and still refuses a required boolean', () => {
     const dir = mkdtempSync(join(tmpdir(), 'remote-codegen-types-'));
     try {
-      const files = generateRemoteFunctions(parsed, resolveConfig({ typedSchemas: true }));
+      const files = generateRemoteFunctions(parsed, resolveConfig({ typedSchemas: true }), clientInDeclarationOrder(parsed));
       writeFileSync(join(dir, 'form-utils.generated.ts'), files.get('form-utils.generated.ts')!);
       writeFileSync(join(dir, 'app-server.d.ts'), APP_SERVER);
       writeFileSync(join(dir, 'assertions.ts'), ASSERTIONS);
