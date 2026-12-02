@@ -1,7 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { generateRemoteFunctions } from '../generators/remote-functions.js';
 import { resolveConfig } from '../config.js';
 import type { OperationInfo, ParsedSpec } from '../types.js';
+import { readClientSignatures } from '../utils/nswag-client.js';
+import { clientInDeclarationOrder } from './fixtures/client.js';
 
 const defaultConfig = resolveConfig({});
 
@@ -21,7 +26,7 @@ function createOperation(overrides: Partial<OperationInfo> = {}): OperationInfo 
 }
 
 function getGeneratedFile(parsed: ParsedSpec, fileName: string): string {
-  const files = generateRemoteFunctions(parsed, defaultConfig);
+  const files = generateRemoteFunctions(parsed, defaultConfig, clientInDeclarationOrder(parsed));
   const content = files.get(fileName);
   if (!content) {
     const available = Array.from(files.keys()).join(', ');
@@ -70,7 +75,7 @@ describe('generateRemoteFunctions', () => {
         tags: ['V4 Foods'],
       };
 
-      const content = generateRemoteFunctions(parsed, config).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain("import { error, redirect } from '@sveltejs/kit';");
     });
 
@@ -87,7 +92,7 @@ describe('generateRemoteFunctions', () => {
         tags: ['V4 Foods'],
       };
 
-      const content = generateRemoteFunctions(parsed, config).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).not.toContain("from '@sveltejs/kit'");
     });
 
@@ -100,7 +105,7 @@ describe('generateRemoteFunctions', () => {
         tags: ['V4 Foods'],
       };
 
-      const content = generateRemoteFunctions(parsed, config).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain('apiClient.links.redirect()');
       expect(content).toContain("import { error } from '@sveltejs/kit';");
     });
@@ -167,7 +172,7 @@ describe('generateRemoteFunctions', () => {
 
     it('validates date-time params as ISO strings when the client takes strings', () => {
       const config = resolveConfig({ dateTimeType: 'string' });
-      const content = generateRemoteFunctions(parsed, config).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain('from: z.iso.datetime({ offset: true })');
       expect(content).toContain('days: z.array(z.iso.datetime({ offset: true })).optional()');
       expect(content).not.toContain('z.coerce.date()');
@@ -231,7 +236,7 @@ describe('generateRemoteFunctions', () => {
     });
 
     it('hands a typed body to the client uncast', () => {
-      const content = generateRemoteFunctions(parsed, typed).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, typed, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain('apiClient.foodsV4.create(request);');
       expect(content).toContain('apiClient.foodsV4.update(id, request);');
       expect(content).toContain('apiClient.foodsV4.bulkCreate(request);');
@@ -239,17 +244,17 @@ describe('generateRemoteFunctions', () => {
     });
 
     it('imports only the DTO types a cast still names', () => {
-      const content = generateRemoteFunctions(parsed, typed).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, typed, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain("import { type TouchRequest } from '$api';");
     });
 
     it('still casts the empty body substituted for an omitted optional one', () => {
-      const content = generateRemoteFunctions(parsed, typed).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, typed, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain('touch((request ?? {}) as TouchRequest)');
     });
 
     it('passes a typed form schema through formCoerce without as any', () => {
-      const content = generateRemoteFunctions(parsed, typed).get('foods.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsed, typed, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
       expect(content).toContain('form(formCoerce(AddFavoriteRequestSchema), async (request)');
       expect(content).not.toContain('as any, async');
     });
@@ -267,12 +272,12 @@ describe('generateRemoteFunctions', () => {
         })],
         tags: ['OAuth'],
       };
-      const content = generateRemoteFunctions(parsedUrl, typed).get('oauths.generated.remote.ts')!;
+      const content = generateRemoteFunctions(parsedUrl, typed, clientInDeclarationOrder(parsedUrl)).get('oauths.generated.remote.ts')!;
       expect(content).toContain('form(formCoerce(z.object({ grant_type: z.string() })), async (request)');
     });
 
     it('emits a formCoerce typed to the schema output and a form payload input', () => {
-      const utils = generateRemoteFunctions(parsed, typed).get('form-utils.generated.ts')!;
+      const utils = generateRemoteFunctions(parsed, typed, clientInDeclarationOrder(parsed)).get('form-utils.generated.ts')!;
       expect(utils).toContain("import type { RemoteFormInput } from '$app/server';");
       expect(utils).toContain(
         'export function formCoerce<T extends z.ZodType>(schema: T): z.ZodType<z.output<T>, FormInput<T>>'
@@ -280,7 +285,7 @@ describe('generateRemoteFunctions', () => {
     });
 
     it('types an input FormData cannot carry as that input with nulls and dates mapped, not as any payload', () => {
-      const utils = generateRemoteFunctions(parsed, typed).get('form-utils.generated.ts')!;
+      const utils = generateRemoteFunctions(parsed, typed, clientInDeclarationOrder(parsed)).get('form-utils.generated.ts')!;
       expect(utils).toContain(
         'type FormInput<T extends z.ZodType> = z.input<T> extends RemoteFormInput ? z.input<T> : FormPayload<z.input<T>>;'
       );
@@ -289,7 +294,7 @@ describe('generateRemoteFunctions', () => {
 
     it('imports RemoteFormInput from imports.types, not imports.kit', () => {
       const kit2 = resolveConfig({ typedSchemas: true, imports: { types: '@sveltejs/kit', kit: 'kit-stub' } });
-      const utils = generateRemoteFunctions(parsed, kit2).get('form-utils.generated.ts')!;
+      const utils = generateRemoteFunctions(parsed, kit2, clientInDeclarationOrder(parsed)).get('form-utils.generated.ts')!;
       expect(utils).toContain("import type { RemoteFormInput } from '@sveltejs/kit';");
       expect(utils).not.toContain('kit-stub');
     });
@@ -403,7 +408,7 @@ describe('generateRemoteFunctions', () => {
       // unparsed error body, say — needs more than one statement under the guard.
       const content = generateRemoteFunctions(parsed, resolveConfig({
         errorHandling: { on403: "const reason = 'nope';\n    throw error(403, reason)" },
-      })).get('foods.generated.remote.ts')!;
+      }), clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
 
       expect(content).toContain("if (status === 403) { const reason = 'nope';");
       expect(content).toContain('    throw error(403, reason); }');
@@ -422,7 +427,7 @@ describe('generateRemoteFunctions', () => {
           imports: ["import { parseErrorBody } from '$lib/api/error-body';"],
           on403: 'throw error(403, parseErrorBody(err)?.detail ?? \'Forbidden\')',
         },
-      })).get('foods.generated.remote.ts')!;
+      }), clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
 
       expect(content).toContain("import { parseErrorBody } from '$lib/api/error-body';");
     });
@@ -577,7 +582,7 @@ describe('generateRemoteFunctions', () => {
         tags: ['V4 Foods'],
       };
 
-      const files = generateRemoteFunctions(parsed, defaultConfig);
+      const files = generateRemoteFunctions(parsed, defaultConfig, clientInDeclarationOrder(parsed));
       expect(files.has('invalidation.generated.ts')).toBe(false);
     });
 
@@ -919,7 +924,7 @@ describe('generateRemoteFunctions', () => {
         tags: ['Avatar'],
       };
 
-      const files = generateRemoteFunctions(parsed, defaultConfig);
+      const files = generateRemoteFunctions(parsed, defaultConfig, clientInDeclarationOrder(parsed));
       expect(files.has('form-utils.generated.ts')).toBe(false);
     });
   });
@@ -1195,7 +1200,7 @@ describe('generateRemoteFunctions', () => {
         operations: [createOperation()],
         tags: ['V4 Foods'],
       };
-      const files = generateRemoteFunctions(parsed, config);
+      const files = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed));
       const content = files.get('foods.generated.remote.ts')!;
       expect(content).toContain("from '@my/server'");
       expect(content).toContain("from '@my/kit'");
@@ -1209,7 +1214,7 @@ describe('generateRemoteFunctions', () => {
         operations: [createOperation()],
         tags: ['V4 Foods'],
       };
-      const files = generateRemoteFunctions(parsed, config);
+      const files = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed));
       const content = files.get('foods.generated.remote.ts')!;
       expect(content).toContain('container.resolve("ApiClient")');
     });
@@ -1290,6 +1295,292 @@ describe('generateRemoteFunctions', () => {
 
       const content = getGeneratedFile(parsed, 'foods.generated.remote.ts');
       expect(content).toContain('replaceSettings((request ?? {}) as { [key: string]: string; })');
+    });
+  });
+
+  describe('client arguments', () => {
+    /** Generate one operation against an NSwag client given as its source text. */
+    function generateAgainst(op: OperationInfo, clientSource: string): string {
+      const parsed: ParsedSpec = { operations: [op], tags: [op.tag] };
+      return generateRemoteFunctions(parsed, defaultConfig, readClientSignatures(clientSource))
+        .get('foods.generated.remote.ts')!;
+    }
+
+    function clientClass(name: string, ...signatures: string[]): string {
+      return `export class ${name} {\n${signatures.map(s => `    ${s} {\n        return null as any;\n    }\n`).join('\n')}}\n`;
+    }
+
+    const query = (name: string, required: boolean, type = 'string') =>
+      ({ name, in: 'query' as const, required, type });
+    const path = (name: string) => ({ name, in: 'path' as const, required: true, type: 'string' });
+
+    it('passes required query parameters declared after optional ones to their own parameters', () => {
+      const op = createOperation({
+        operationId: 'FlagRules_PreviewFlagRule',
+        clientPropertyName: 'flagRules',
+        parameters: [
+          query('dataset', false),
+          query('field', false),
+          query('days', false, 'number'),
+          { ...query('comparison', true), enumName: 'FlagRuleComparison' },
+          query('value', true, 'number'),
+          query('teamId', false),
+        ],
+      });
+      const client = clientClass(
+        'FlagRulesClient',
+        'previewFlagRule(comparison: FlagRuleComparison, value: number, dataset?: string | undefined, field?: string | undefined, days?: number | null | undefined, teamId?: string | null | undefined, signal?: AbortSignal): Promise<FlagRulePreview>',
+      );
+
+      expect(generateAgainst(op, client)).toContain(
+        'previewFlagRule(params.comparison, params.value, params.dataset, params.field, params.days, params.teamId)',
+      );
+    });
+
+    it('keeps two values of one type apart when the client orders them differently', () => {
+      const op = createOperation({
+        operationId: 'Statistics_GetRange',
+        clientPropertyName: 'statistics',
+        parameters: [query('from', false), query('to', true)],
+      });
+      const client = clientClass(
+        'StatisticsClient',
+        'getRange(to: string, from?: string | undefined, signal?: AbortSignal): Promise<Range>',
+      );
+
+      expect(generateAgainst(op, client)).toContain('getRange(params.to, params.from)');
+    });
+
+    it('binds path and query parameters by name', () => {
+      const op = createOperation({
+        operationId: 'Statistics_GetTrackerRange',
+        clientPropertyName: 'statistics',
+        path: '/api/v4/statistics/{id}',
+        parameters: [path('id'), query('from', false), query('to', true)],
+      });
+      const client = clientClass(
+        'StatisticsClient',
+        'getTrackerRange(id: string, to: string, from?: string | undefined, signal?: AbortSignal): Promise<Range>',
+      );
+
+      expect(generateAgainst(op, client)).toContain('getTrackerRange(params.id, params.to, params.from)');
+    });
+
+    it('binds a batch query by name', () => {
+      const op = createOperation({
+        operationId: 'Statistics_GetRange',
+        clientPropertyName: 'statistics',
+        isBatch: true,
+        parameters: [query('from', false), query('to', true)],
+      });
+      const client = clientClass('StatisticsClient', 'getRange(to: string, from?: string | undefined): Promise<Range>');
+
+      expect(generateAgainst(op, client)).toContain('apiClient.statistics.getRange(params.to, params.from)');
+    });
+
+    it('passes the query parameters of an operation with a path and a body, rather than dropping them', () => {
+      const op = createOperation({
+        operationId: 'OidcProviderAdmin_Update',
+        clientPropertyName: 'oidcProviderAdmin',
+        method: 'put',
+        path: '/api/v4/admin/oidc-providers/{id}',
+        remoteType: 'command',
+        parameters: [path('id'), query('force', false, 'boolean')],
+        requestBodySchema: 'UpdateOidcProviderRequestSchema',
+        requestBodyRequired: true,
+        requestBodyName: 'request',
+      });
+      const client = clientClass(
+        'OidcProviderAdminClient',
+        'update(id: string, request: UpdateOidcProviderRequest, force?: boolean | undefined, signal?: AbortSignal): Promise<OidcProviderResponse>',
+      );
+
+      const content = generateAgainst(op, client);
+      expect(content).toContain(
+        'command(z.object({ id: z.string(), force: z.boolean().optional(), request: UpdateOidcProviderRequestSchema }), async ({ id, force, request })',
+      );
+      expect(content).toContain('update(id, request as UpdateOidcProviderRequest, force)');
+    });
+
+    it('binds the query parameters of an operation with a body and no path', () => {
+      const op = createOperation({
+        operationId: 'Foods_Import',
+        method: 'post',
+        remoteType: 'command',
+        parameters: [query('dryRun', false, 'boolean')],
+        requestBodySchema: 'ImportFoodsRequestSchema',
+        requestBodyRequired: true,
+        requestBodyName: 'request',
+      });
+      const client = clientClass(
+        'FoodsClient',
+        'import(request: ImportFoodsRequest, dryRun?: boolean | undefined, signal?: AbortSignal): Promise<ImportResult>',
+      );
+
+      const content = generateAgainst(op, client);
+      expect(content).toContain(
+        'command(z.object({ dryRun: z.boolean().optional(), request: ImportFoodsRequestSchema }), async ({ dryRun, request })',
+      );
+      expect(content).toContain('import(request as ImportFoodsRequest, dryRun)');
+    });
+
+    it('binds the path parameter and body of a form by name', () => {
+      const op = createOperation({
+        operationId: 'Foods_Rename',
+        method: 'put',
+        path: '/api/v4/foods/{id}',
+        remoteType: 'form',
+        parameters: [path('id')],
+        requestBodySchema: 'RenameFoodRequestSchema',
+        requestBodyRequired: true,
+        requestBodyName: 'request',
+      });
+      const client = clientClass(
+        'FoodsClient',
+        'rename(request: RenameFoodRequest, id: string, signal?: AbortSignal): Promise<Food>',
+      );
+
+      expect(generateAgainst(op, client)).toContain('rename(request as RenameFoodRequest, id)');
+    });
+
+    it('binds a body without x-name to the parameter NSwag names body', () => {
+      const op = createOperation({
+        operationId: 'Foods_Create',
+        method: 'post',
+        remoteType: 'command',
+        requestBodySchema: 'CreateFoodRequestSchema',
+        requestBodyRequired: true,
+      });
+
+      expect(generateAgainst(op, clientClass('FoodsClient', 'create(body: CreateFoodRequest, signal?: AbortSignal): Promise<Food>')))
+        .toContain('create(request as CreateFoodRequest)');
+      expect(() => generateAgainst(op, clientClass('FoodsClient', 'create(request: CreateFoodRequest): Promise<Food>')))
+        .toThrow("FoodsClient.create takes 'request', which the operation does not supply; the operation supplies 'body'");
+    });
+
+    it('binds an OpenAPI name to the lower-camel name NSwag gives the parameter', () => {
+      const op = createOperation({
+        operationId: 'Foods_Search',
+        parameters: [query('Term', true)],
+      });
+
+      expect(generateAgainst(op, clientClass('FoodsClient', 'search(term: string): Promise<Food[]>')))
+        .toContain('search(params.Term)');
+    });
+
+    it('fails when the client has no method for the operation', () => {
+      expect(() => generateAgainst(createOperation(), clientClass('FoodsClient', 'getAll(signal?: AbortSignal): Promise<Food[]>')))
+        .toThrow('Foods_GetFavorites: the NSwag client has no method FoodsClient.getFavorites.');
+    });
+
+    it('fails when the client takes a parameter the operation does not supply', () => {
+      const op = createOperation({ parameters: [query('limit', false, 'number')] });
+
+      expect(() => generateAgainst(op, clientClass('FoodsClient', 'getFavorites(limit?: number, offset?: number): Promise<Food[]>')))
+        .toThrow("FoodsClient.getFavorites takes 'offset', which the operation does not supply");
+    });
+
+    it('fails when the operation supplies a value the client does not take', () => {
+      const op = createOperation({ parameters: [query('limit', false, 'number'), query('teamId', false)] });
+
+      expect(() => generateAgainst(op, clientClass('FoodsClient', 'getFavorites(limit?: number): Promise<Food[]>')))
+        .toThrow("the operation supplies 'teamId', which FoodsClient.getFavorites does not take");
+    });
+
+    it('fails when the operation supplies one name twice, a path and a query parameter both called id', () => {
+      const op = createOperation({
+        operationId: 'Foods_Get',
+        parameters: [path('id'), query('id', false)],
+      });
+
+      expect(() => generateAgainst(op, clientClass('FoodsClient', 'get(idPath: string, idQuery?: string): Promise<Food>')))
+        .toThrow(/Foods_Get: cannot bind its arguments to FoodsClient\.get\(idPath, idQuery\) by name:.*the operation supplies one name twice/);
+    });
+
+    it('fails for an operation without parameters when the client method takes some', () => {
+      expect(() => generateAgainst(createOperation(), clientClass('FoodsClient', 'getFavorites(limit: number): Promise<Food[]>')))
+        .toThrow("FoodsClient.getFavorites takes 'limit'");
+    });
+  });
+
+  describe('error logging', () => {
+    const outDir = resolve(dirname(fileURLToPath(import.meta.url)), '__generated__');
+
+    type CrossCatch = (thrown: unknown, console: { error(...args: unknown[]): void }) => never;
+
+    /**
+     * Emit one generated function's catch block as a module, so the block runs
+     * as generated, against a console that records what it logs.
+     */
+    function writeCatch(name: string, on500: (fn: string, logError: string) => string): void {
+      const parsed: ParsedSpec = { operations: [createOperation()], tags: ['V4 Foods'] };
+      const config = resolveConfig({
+        errorHandling: { on401: "throw error(401, 'Unauthorized')", on403: "throw error(403, 'Forbidden')", on500 },
+      });
+      const content = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get('foods.generated.remote.ts')!;
+      const catchBlock = content.slice(content.indexOf('  } catch (err) {'), content.lastIndexOf('\n});'));
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(resolve(outDir, `${name}.ts`), [
+        "import { error } from '../fixtures/kit-stub.js';",
+        'export function crossCatch(thrown: unknown, console: { error(...args: unknown[]): void }): never {',
+        '  try {',
+        '    throw thrown;',
+        catchBlock,
+        '}',
+        '',
+      ].join('\n'), 'utf-8');
+    }
+
+    function cross(crossCatch: CrossCatch, thrown: unknown): { crossed: unknown; logged: unknown[][] } {
+      const logged: unknown[][] = [];
+      try {
+        crossCatch(thrown, { error: (...args) => logged.push(args) });
+      } catch (crossed) {
+        return { crossed, logged };
+      }
+      throw new Error('the catch block returned without throwing');
+    }
+
+    let placing: CrossCatch;
+    let ignoring: CrossCatch;
+
+    beforeAll(async () => {
+      writeCatch('catch-placing-log', (fn, logError) =>
+        `if (status === 404) throw error(404, 'Not found');\n    ${logError};\n    throw error(500, 'Failed to ${fn}')`);
+      writeCatch('catch-ignoring-log', (fn) =>
+        `if (status === 404) throw error(404, 'Not found');\n    throw error(500, 'Failed to ${fn}')`);
+      placing = (await import('./__generated__/catch-placing-log.js')).crossCatch;
+      ignoring = (await import('./__generated__/catch-ignoring-log.js')).crossCatch;
+    });
+
+    it('does not log a status the arm forwards when the arm places the log', () => {
+      const { crossed, logged } = cross(placing, { status: 404 });
+
+      expect(crossed).toMatchObject({ status: 404 });
+      expect(logged).toEqual([]);
+    });
+
+    it('logs an error that falls through to the unexpected-error branch', () => {
+      const thrown = { status: 500 };
+      const { crossed, logged } = cross(placing, thrown);
+
+      expect(crossed).toMatchObject({ status: 500 });
+      expect(logged).toEqual([['Error in foodsV4.getFavorites:', thrown]]);
+    });
+
+    it('logs once, ahead of the arm, every status an arm that ignores the log handles', () => {
+      const thrown = { status: 404 };
+      const { crossed, logged } = cross(ignoring, thrown);
+
+      expect(crossed).toMatchObject({ status: 404 });
+      expect(logged).toEqual([['Error in foodsV4.getFavorites:', thrown]]);
+    });
+
+    it('never logs 401 or 403', () => {
+      for (const status of [401, 403]) {
+        expect(cross(placing, { status }).logged).toEqual([]);
+        expect(cross(ignoring, { status }).logged).toEqual([]);
+      }
     });
   });
 });

@@ -1,13 +1,13 @@
 import type { OpenAPIV3 } from 'openapi-types';
 import type { GeneratorConfig } from '../config.js';
-import { getClientPropertyName } from '../utils/client-mapping.js';
+import { getClientClassName, getClientPropertyName } from '../utils/client-mapping.js';
 
 /**
  * Generate the ApiClient wrapper class.
  */
 export function generateApiClient(spec: OpenAPIV3.Document, config: GeneratorConfig): string {
   // Map each tag to its NSwag client class name and optional client property override
-  type TagInfo = { prefix: string; clientProperty?: string };
+  type TagInfo = { className: string; clientProperty?: string };
   const tagInfo = new Map<string, TagInfo>();
 
   for (const pathItem of Object.values(spec.paths ?? {})) {
@@ -18,9 +18,8 @@ export function generateApiClient(spec: OpenAPIV3.Document, config: GeneratorCon
       if (operation?.tags?.[0] && operation.operationId) {
         const tag = operation.tags[0];
         if (!tagInfo.has(tag)) {
-          const prefix = operation.operationId.split('_')[0];
           tagInfo.set(tag, {
-            prefix,
+            className: getClientClassName(operation.operationId),
             clientProperty: operation['x-client-property'],
           });
         }
@@ -33,7 +32,7 @@ export function generateApiClient(spec: OpenAPIV3.Document, config: GeneratorCon
   const seen = new Set<string>();
   const clients = Array.from(tagInfo.entries())
     .map(([tag, info]) => ({
-      className: `${info.prefix}Client`,
+      className: info.className,
       propertyName: info.clientProperty ?? getClientPropertyName(tag),
     }))
     .filter(c => {

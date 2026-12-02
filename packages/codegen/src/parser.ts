@@ -43,18 +43,16 @@ export function parseOpenApiSpec(spec: OpenAPIV3.Document, options: ParseOptions
         pathItem.parameters ?? [],
         spec.components
       );
-      const requestBodyResult = parseRequestBody(
-        operation.requestBody as OpenAPIV3.RequestBodyObject | undefined,
-        dateTimeType
-      );
+      const requestBody = resolveRequestBody(operation.requestBody, spec.components);
+      const requestBodyResult = parseRequestBody(requestBody, dateTimeType);
       const requestBodySchema = requestBodyResult?.schema;
       const isArrayBody = requestBodyResult?.isArray ?? false;
 
       // Detect multipart/form-data file uploads (NSwag decomposes IFormFile into metadata properties)
-      const fileUploadResult = parseFileUpload(operation.requestBody as OpenAPIV3.RequestBodyObject | undefined);
+      const fileUploadResult = parseFileUpload(requestBody);
 
       // Detect application/x-www-form-urlencoded (e.g., OAuth endpoints)
-      const urlEncodedResult = parseUrlEncodedBody(operation.requestBody as OpenAPIV3.RequestBodyObject | undefined);
+      const urlEncodedResult = parseUrlEncodedBody(requestBody);
 
       // Check success response codes in priority order (200, 201, 202)
       const responseSchema =
@@ -76,6 +74,7 @@ export function parseOpenApiSpec(spec: OpenAPIV3.Document, options: ParseOptions
         parameters,
         requestBodySchema,
         requestBodyRequired: requestBodyResult?.required,
+        requestBodyName: requestBody?.['x-name'],
         isArrayBody,
         inlineRequestBody: requestBodyResult?.inline,
         isFileUpload: fileUploadResult?.isFileUpload,
@@ -95,6 +94,18 @@ export function parseOpenApiSpec(spec: OpenAPIV3.Document, options: ParseOptions
     operations,
     tags: Array.from(tagsSet),
   };
+}
+
+/** A request body, or the `components/requestBodies` entry a `$ref` points to. */
+function resolveRequestBody(
+  body: OpenAPIV3.RequestBodyObject | OpenAPIV3.ReferenceObject | undefined,
+  components?: OpenAPIV3.ComponentsObject
+): (OpenAPIV3.RequestBodyObject & { 'x-name'?: string }) | undefined {
+  if (body && '$ref' in body) {
+    const name = body.$ref.split('/').pop();
+    return name ? (components?.requestBodies?.[name] as OpenAPIV3.RequestBodyObject | undefined) : undefined;
+  }
+  return body;
 }
 
 function parseParameters(

@@ -7,6 +7,7 @@ import { parseOpenApiSpec } from './parser.js';
 import { generateRemoteFunctions } from './generators/remote-functions.js';
 import { generateApiClient } from './generators/api-client.js';
 import { pruneStaleGeneratedFiles } from './utils/output.js';
+import { locateClientSource, readClientSignatures } from './utils/nswag-client.js';
 
 async function loadConfig(): Promise<UserConfig> {
   const configNames = [
@@ -65,9 +66,13 @@ async function main() {
     process.exit(0);
   }
 
+  const clientSource = locateClientSource(config, process.cwd());
+  console.log(`Reading client signatures: ${clientSource}`);
+  const client = readClientSignatures(readFileSync(clientSource, 'utf-8'));
+
   // Generate remote functions
   console.log('Generating remote functions...');
-  const remoteFunctions = generateRemoteFunctions(parsed, config);
+  const remoteFunctions = generateRemoteFunctions(parsed, config, client);
 
   const remoteFunctionsDir = resolve(config.outputDir, config.remoteFunctionsOutput);
   mkdirSync(remoteFunctionsDir, { recursive: true });

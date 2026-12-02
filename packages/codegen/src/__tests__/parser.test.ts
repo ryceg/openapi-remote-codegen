@@ -774,6 +774,59 @@ describe('parseOpenApiSpec', () => {
     expect(op.requestBodyRequired).toBe(true);
   });
 
+  it('keeps the x-name NSwag names the body parameter after', () => {
+    const spec = createSpec({
+      paths: {
+        '/api/v4/trackers': {
+          post: {
+            tags: ['V4 Trackers'],
+            operationId: 'Trackers_Create',
+            'x-remote-type': 'command',
+            requestBody: {
+              'x-name': 'request',
+              required: true,
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/CreateTracker' } } },
+            },
+            responses: { '204': { description: 'No content' } },
+          } as any,
+        },
+      },
+    });
+
+    expect(parseOpenApiSpec(spec).operations[0].requestBodyName).toBe('request');
+  });
+
+  it('reads the x-name from a request body a $ref points to, with the body it holds', () => {
+    const spec = createSpec({
+      paths: {
+        '/api/v4/trackers': {
+          post: {
+            tags: ['V4 Trackers'],
+            operationId: 'Trackers_Create',
+            'x-remote-type': 'command',
+            requestBody: { $ref: '#/components/requestBodies/CreateTrackerBody' },
+            responses: { '204': { description: 'No content' } },
+          } as any,
+        },
+      },
+      components: {
+        schemas: { CreateTracker: { type: 'object', properties: { name: { type: 'string' } } } },
+        requestBodies: {
+          CreateTrackerBody: {
+            'x-name': 'request',
+            required: true,
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/CreateTracker' } } },
+          },
+        },
+      } as any,
+    });
+
+    const op = parseOpenApiSpec(spec).operations[0];
+    expect(op.requestBodyName).toBe('request');
+    expect(op.requestBodySchema).toBe('CreateTrackerSchema');
+    expect(op.requestBodyRequired).toBe(true);
+  });
+
   it('maps each primitive item type in an array body', () => {
     const cases: [OpenAPIV3.SchemaObject, string, string][] = [
       [{ type: 'integer' }, 'z.array(z.number())', 'number[]'],

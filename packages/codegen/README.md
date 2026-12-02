@@ -41,6 +41,7 @@ export default defineConfig({
 | `apiClientOutput` | `string` | `'api/api-client.generated.ts'` | Path within `outputDir` for the ApiClient wrapper |
 | `clientAccess` | `string` | `'getRequestEvent().locals.apiClient'` | Expression to access the API client in generated functions |
 | `nswagClientPath` | `string` | `'./generated/api-client'` | Path to the NSwag-generated client module |
+| `nswagClientSource` | `string` | `nswagClientPath`, resolved | The client's `.ts` source or `.d.ts` declarations, read to bind each call's arguments by name (see below) |
 | `dateTimeType` | `'Date' \| 'string'` | `'Date'` | How the client represents `format: date-time`; match NSwag's own `dateTimeType` (see below) |
 | `typedSchemas` | `boolean` | `false` | The Zod schemas are typed to the API types, so bodies reach the client uncast (see below) |
 | `imports` | `ImportPaths` | See below | Module paths used in generated `import` statements |
@@ -63,7 +64,7 @@ export default defineConfig({
 |-----|---------|-------------|
 | `on401` | Redirect to `/auth/login` | Code to execute on 401. Queries cannot read `event.url` in SvelteKit 3, so the default carries no return address |
 | `on403` | `error(403, remoteErrorMessage(err, 'Forbidden'))` | Code to execute on 403 |
-| `on500` | `translateRemoteError(err, 'Failed to ...')` | Function taking a human-readable name, returns code for every other status |
+| `on500` | `translateRemoteError(err, 'Failed to ...')` | Function taking a human-readable name and the log statement, returns code for every other status (see below) |
 | `forwardStatuses` | `[400, 409, 429]` | Statuses `translateRemoteError` rethrows as themselves rather than as a 500 |
 | `imports` | `[]` | Import lines emitted into every remote file, for helpers the arms call |
 
@@ -77,6 +78,35 @@ preferring, within one, `errors` (flattened), `error`, `detail`, `title`, `messa
 status collapses to a 500 carrying the arm's fallback, so a failure the API did not
 write for the user cannot narrate itself to them. Overriding both arms with code that
 calls neither helper suppresses the module.
+
+Every catch block logs the error with `console.error` before the `on500` arm, so a
+status the arm forwards and the page expects, a 404 say, is logged too. `on500` is handed
+that log statement as its second argument: place it in the branch that handles an
+unexpected error, and only that branch logs. The statement must appear verbatim. An arm
+that leaves it out, or that transforms it (`logError.replace('console.error',
+'logger.error')`), gets the default log ahead of the arm as well, as before.
+
+```ts
+on500: (functionName, logError) =>
+  `if (status === 404) throw error(404, 'Not found');\n` +
+  `    ${logError};\n` +
+  `    throw error(500, 'Failed to ${functionName}')`,
+```
+
+### `nswagClientSource`
+
+NSwag orders a client method's parameters its own way: with `generateOptionalParameters`
+the required ones come first. So each generated call binds its arguments to the method's
+parameters by name, read from the client's TypeScript, rather than passing them in the
+order the operation declares them. A path or query parameter binds to the parameter of
+its own name with the first letter lowered, and the body to its `x-name` (`body` when it
+has none). An operation whose values and the method's parameters do not match name for
+name fails generation, naming both.
+
+By default the client is found by resolving `nswagClientPath` from the ApiClient wrapper,
+as its import is, to a `.ts` or `.d.ts` file, or failing that to the one beside the package's
+`types` entry. Set `nswagClientSource` (relative to the
+working directory) when that import does not lead to the TypeScript.
 
 ### `dateTimeType`
 
@@ -97,6 +127,47 @@ any`, so a form handler's argument is typed. An omitted optional body is still r
 with `{}` and cast, because the client's type may require fields an empty body lacks.
 Leave it off for schemas that infer `unknown`, such as `z.fromJSONSchema()` output: with it
 on, any schema whose output differs from its API type becomes a type error at the call.
+
+### Upgrading to 0.10.0
+
+- Each generated call binds its arguments to the NSwag client method's parameters by
+  name (see `nswagClientSource`), so the CLI needs the client's TypeScript to be there
+  when it runs. A call whose operation declares a required parameter after an optional
+  one now passes each value to the right parameter.
+- An operation with a request body and query parameters passes the query parameters.
+  Earlier versions dropped them, from the schema and the call alike. With no path
+  parameter they dropped the body too, and generated `method()` with no schema.
+- `on500` takes the log statement as a second argument. An arm that ignores it keeps the
+  output it had.
+- `generateRemoteFunctions` takes the client signatures as a third argument, from
+  `readClientSignatures`.
+- A request body given as a `$ref` to `components/requestBodies` is read through the
+  reference. A JSON body gets its schema and is passed to the client, where 0.9.2
+  generated a call with no body; an `IFormFile` multipart body generates the file-upload `form()`
+  function, and a url-encoded one the raw-fetch function.
+
+Binding by name is strict, and generation fails outright, naming the operation and the
+client method, where 0.9.2 generated a call that could be wrong. These setups now fail:
+
+- An operation with a **header or cookie parameter**. The generator supplies neither, so
+  the client method's parameter has no value.
+- An operation with a parameter given as a `$ref` to `components/parameters`. The parser
+  does not follow it, so the client method's parameter has no value. NSwag's documents
+  inline their parameters.
+- A client from an NSwag template whose methods take a trailing extra other than
+  `AbortSignal`, such as Axios's `cancelToken` or Angular's `httpContext`. Only the
+  trailing `AbortSignal` is left out of the signature, so the extra has no value. An
+  `AbortSignal` before the last parameter fails too.
+- An operation whose request body the parser does not model (neither a named schema nor
+  an inline one), while the client method takes a body.
+- A client the reader cannot find methods in. It expects NSwag's TypeScript Fetch-style
+  `export class` output, with each method's return type on the line its parameters close
+  on. A client inside `export namespace`, a class that is not exported, or a signature
+  whose return type wraps to the next line reads as having no methods. A parameter it
+  cannot read, a destructured one say, fails with the parameter named.
+
+There is no per-operation opt-out. A client in another shape needs `nswagClientSource`
+to point at a Fetch-style `.ts` or `.d.ts` that matches it, or a 0.9.2 pin.
 
 ### Upgrading to 0.8.0
 
@@ -243,6 +314,8 @@ import {
   parseOpenApiSpec,
   generateRemoteFunctions,
   generateApiClient,
+  locateClientSource,
+  readClientSignatures,
   resolveConfig,
   defineConfig,
 } from 'openapi-remote-codegen';
@@ -250,12 +323,19 @@ import {
 
 ```ts
 import { readFileSync } from 'fs';
-import { resolveConfig, parseOpenApiSpec, generateRemoteFunctions } from 'openapi-remote-codegen';
+import {
+  resolveConfig,
+  parseOpenApiSpec,
+  generateRemoteFunctions,
+  locateClientSource,
+  readClientSignatures,
+} from 'openapi-remote-codegen';
 
 const config = resolveConfig({ openApiPath: './my-spec.json' });
 const spec = JSON.parse(readFileSync(config.openApiPath, 'utf-8'));
 const parsed = parseOpenApiSpec(spec, { dateTimeType: config.dateTimeType });
-const files = generateRemoteFunctions(parsed, config);
+const client = readClientSignatures(readFileSync(locateClientSource(config, process.cwd()), 'utf-8'));
+const files = generateRemoteFunctions(parsed, config, client);
 
 for (const [fileName, content] of files) {
   console.log(fileName, content.length);
@@ -275,6 +355,7 @@ import type {
   OperationInfo,
   ParameterInfo,
   RemoteType,
+  ClientSignatures,
 } from 'openapi-remote-codegen';
 ```
 
