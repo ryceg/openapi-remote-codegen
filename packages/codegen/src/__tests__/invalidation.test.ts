@@ -4,7 +4,13 @@ import {
   refreshThunks,
   resolveInvalidationTarget,
 } from '../utils/invalidation.js';
-import type { OperationInfo } from '../types.js';
+import { generateRemoteFunctions, parameterShape } from '../generators/remote-functions.js';
+import { resolveConfig } from '../config.js';
+import type { OperationInfo, ParsedSpec } from '../types.js';
+import { clientInDeclarationOrder } from './fixtures/client.js';
+
+const config = resolveConfig({});
+const shapeOf = (operation: OperationInfo) => parameterShape(operation, config);
 
 function op(overrides: Partial<OperationInfo> = {}): OperationInfo {
   return {
@@ -148,7 +154,7 @@ describe('refreshThunks', () => {
   });
 
   function thunksFor(target: OperationInfo): string[] {
-    return refreshThunks(command, [{ operation: target, localName: 'target' }]);
+    return refreshThunks(command, [{ operation: target, localName: 'target' }], shapeOf);
   }
 
   it('pairs a fixed-key refresh with a refreshAll for the argument keys', () => {
@@ -184,7 +190,7 @@ describe('refreshThunks', () => {
       ],
     });
 
-    expect(refreshThunks(multi, [{ operation: target, localName: 'target' }])[0]).toBe(
+    expect(refreshThunks(multi, [{ operation: target, localName: 'target' }], shapeOf)[0]).toBe(
       '() => target({ id, kind }).refresh()'
     );
   });
@@ -203,7 +209,7 @@ describe('refreshThunks', () => {
       ],
     });
 
-    expect(refreshThunks(withQuery, [{ operation: target, localName: 'target' }])[0]).toBe(
+    expect(refreshThunks(withQuery, [{ operation: target, localName: 'target' }], shapeOf)[0]).toBe(
       '() => target(params.id).refresh()'
     );
   });
@@ -226,7 +232,7 @@ describe('refreshThunks', () => {
       ],
     });
 
-    expect(refreshThunks(withQuery, [{ operation: target, localName: 'target' }])[0]).toBe(
+    expect(refreshThunks(withQuery, [{ operation: target, localName: 'target' }], shapeOf)[0]).toBe(
       '() => target({ id: params.id, kind: params.kind }).refresh()'
     );
   });
@@ -255,6 +261,68 @@ describe('refreshThunks', () => {
     expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
   });
 
+  it('names no fixed key for a query with a required query parameter', () => {
+    // Its argument object is required, so `target(undefined)` would not typecheck.
+    const target = op({
+      operationId: 'X_GetRange',
+      parameters: [
+        { name: 'startDate', in: 'query', required: true, type: 'string' },
+        { name: 'count', in: 'query', required: false, type: 'integer' },
+      ],
+    });
+
+    expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
+  });
+
+  it('names no fixed key for a query whose only input is a required body', () => {
+    const target = op({
+      operationId: 'X_Calculate',
+      method: 'post',
+      requestBodySchema: 'CalculateRequestSchema',
+      requestBodyRequired: true,
+    });
+
+    expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
+  });
+
+  it('names no fixed key for a query whose only input is a required inline body', () => {
+    const target = op({
+      operationId: 'X_Calculate',
+      method: 'post',
+      inlineRequestBody: { zodSchema: 'z.object({ ids: z.array(z.string()) })', tsType: '{ ids: string[] }' },
+      requestBodyRequired: true,
+    });
+
+    expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
+  });
+
+  it('names the no-argument key for a query whose only input is an optional body', () => {
+    const target = op({
+      operationId: 'X_Calculate',
+      method: 'post',
+      requestBodySchema: 'CalculateRequestSchema',
+      requestBodyRequired: false,
+    });
+
+    expect(thunksFor(target)).toEqual([
+      '() => target(undefined).refresh()',
+      '() => requested(target, Infinity).refreshAll()',
+    ]);
+  });
+
+  it('names no fixed key for a query taking a path parameter and a body', () => {
+    // Its argument is `{ id, request }`, not the bare id the mutation holds.
+    const target = op({
+      operationId: 'X_CalculateFor',
+      method: 'post',
+      parameters: [{ name: 'id', in: 'path', required: true, type: 'string' }],
+      requestBodySchema: 'CalculateRequestSchema',
+      requestBodyRequired: false,
+    });
+
+    expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
+  });
+
   it('still names the no-argument key for a query taking only query parameters', () => {
     const target = op({
       operationId: 'X_GetAll',
@@ -266,4 +334,104 @@ describe('refreshThunks', () => {
       '() => requested(target, Infinity).refreshAll()',
     ]);
   });
+});
+
+describe('a fixed key and the query it names', () => {
+  const idParam = { name: 'id', in: 'path' as const, required: true, type: 'string' };
+  const kindParam = { name: 'kind', in: 'path' as const, required: true, type: 'string' };
+  const requiredQuery = { name: 'from', in: 'query' as const, required: true, type: 'string' };
+  const optionalQuery = { name: 'count', in: 'query' as const, required: false, type: 'integer' };
+  const named = { requestBodySchema: 'CalculateRequestSchema' };
+  const inline = {
+    inlineRequestBody: { zodSchema: 'z.object({ ids: z.array(z.string()) })', tsType: '{ ids: string[] }' },
+  };
+
+  const shapes: Record<string, Partial<OperationInfo>> = {
+    none: {},
+    optionalQuery: { parameters: [optionalQuery] },
+    requiredQuery: { parameters: [requiredQuery] },
+    mixedQuery: { parameters: [optionalQuery, requiredQuery] },
+    onePath: { parameters: [idParam] },
+    twoPaths: { parameters: [idParam, kindParam] },
+    pathAndQuery: { parameters: [idParam, optionalQuery] },
+    requiredBody: { ...named, requestBodyRequired: true },
+    optionalBody: { ...named, requestBodyRequired: false },
+    requiredInlineBody: { ...inline, requestBodyRequired: true },
+    optionalInlineBody: { ...inline, requestBodyRequired: false },
+    arrayBody: { ...named, isArrayBody: true, requestBodyRequired: false },
+    pathAndBody: { parameters: [idParam], ...named, requestBodyRequired: false },
+    queryAndBody: { parameters: [optionalQuery], ...named, requestBodyRequired: false },
+  };
+
+  function schemaArgument(query: OperationInfo, name: string): string {
+    const parsed: ParsedSpec = { operations: [query], tags: [query.tag] };
+    const file = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get(
+      'foods.generated.remote.ts'
+    );
+    const declaration = file?.match(/export const \w+ = query(?:\.batch)?\(([\s\S]*?)\s*async \(/);
+    if (!declaration) throw new Error(`${name}: no query in the generated file`);
+    return declaration[1].replace(/,$/, '');
+  }
+
+  for (const [name, overrides] of Object.entries(shapes)) {
+    it(`names \`undefined\` exactly when the ${name} query takes no argument or an optional one`, () => {
+      const target = op({
+        operationId: 'Foods_GetThing',
+        clientPropertyName: 'foodsV4',
+        method: overrides.requestBodySchema || overrides.inlineRequestBody ? 'post' : 'get',
+        ...overrides,
+      });
+      const command = op({
+        operationId: 'Foods_Change',
+        remoteType: 'command',
+        parameters: [idParam, kindParam],
+      });
+
+      const [fixedKey] = refreshThunks(command, [{ operation: target, localName: 'target' }], shapeOf);
+      const schema = schemaArgument(target, name);
+      const optional = schema === '' || schema.endsWith('.optional()');
+
+      expect(fixedKey === '() => target(undefined).refresh()').toBe(optional);
+    });
+  }
+});
+
+describe('how a mutation reaches its path parameters', () => {
+  const idParam = { name: 'id', in: 'path' as const, required: true, type: 'string' };
+  const countParam = { name: 'count', in: 'query' as const, required: false, type: 'integer' };
+  const body = { requestBodySchema: 'ChangeRequestSchema', requestBodyRequired: true };
+
+  const shapes: Record<string, Partial<OperationInfo>> = {
+    pathOnly: { parameters: [idParam] },
+    pathAndQuery: { parameters: [idParam, countParam] },
+    pathAndBody: { parameters: [idParam], ...body },
+    pathQueryAndBody: { parameters: [idParam, countParam], ...body },
+  };
+
+  const target = op({
+    operationId: 'Foods_GetThing',
+    parameters: [{ name: 'id', in: 'path', required: true, type: 'string' }],
+  });
+
+  for (const [name, overrides] of Object.entries(shapes)) {
+    it(`passes the ${name} mutation's id as its generated handler binds it`, () => {
+      const command = op({
+        operationId: 'Foods_Change',
+        remoteType: 'command',
+        clientPropertyName: 'foodsV4',
+        method: 'post',
+        ...overrides,
+      });
+      const parsed: ParsedSpec = { operations: [command], tags: [command.tag] };
+      const file = generateRemoteFunctions(parsed, config, clientInDeclarationOrder(parsed)).get(
+        'foods.generated.remote.ts'
+      )!;
+      const bound = file.match(/async \((\{[^}]*\}|\w+)\) =>/)![1];
+      const reachesId = bound.includes('id') ? 'id' : `${bound}.id`;
+
+      const [fixedKey] = refreshThunks(command, [{ operation: target, localName: 'target' }], shapeOf);
+
+      expect(fixedKey).toBe(`() => target(${reachesId}).refresh()`);
+    });
+  }
 });
