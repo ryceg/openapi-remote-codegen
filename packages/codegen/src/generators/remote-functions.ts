@@ -5,6 +5,8 @@ import { operationIdToFunctionName, tagToFileName } from '../utils/naming.js';
 import {
   planFileInvalidations,
   refreshThunks,
+  type ParameterShape,
+  type QueryArgument,
   type FileInvalidationPlan,
 } from '../utils/invalidation.js';
 import {
@@ -324,7 +326,7 @@ function generateFunction(
   const functionName = operationIdToFunctionName(op.operationId);
   const clientProperty = op.clientPropertyName ?? getClientPropertyName(tag);
   const methodName = getMethodName(op.operationId);
-  const refreshCalls = generateRefreshCalls(op, functionName, invalidation);
+  const refreshCalls = generateRefreshCalls(op, functionName, invalidation, config);
 
   if (op.isFileUpload) {
     return generateFileUploadFunction(op, functionName, clientProperty, methodName, refreshCalls, config);
@@ -352,9 +354,10 @@ function generateRefreshCalls(
   op: OperationInfo,
   functionName: string,
   invalidation: FileInvalidationPlan,
+  config: GeneratorConfig,
 ): string {
   const targets = invalidation.targetsByOperationId.get(op.operationId) ?? [];
-  const thunks = refreshThunks(op, targets);
+  const thunks = refreshThunks(op, targets, target => parameterShape(target, config));
   if (thunks.length === 0) return '';
 
   return `\n    await refreshInvalidated('${functionName}', [
@@ -727,8 +730,16 @@ function clientArgument(p: ParameterInfo, value: string): ClientArgument {
   return { name: getClientParameterName(p.name), value };
 }
 
+/** What a caller that cannot see the generated function must know about its parameters. */
+export function parameterShape(op: OperationInfo, config: GeneratorConfig): ParameterShape {
+  const { argument, pathAccessPrefix } = mapParameters(op, config);
+  return { argument, pathAccessPrefix };
+}
+
 function mapParameters(op: OperationInfo, config: GeneratorConfig): {
   schemaArg: string;
+  argument: QueryArgument;
+  pathAccessPrefix?: 'params.';
   paramList: string;
   args: ClientArgument[];
 } {
@@ -750,12 +761,14 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     if (op.remoteType === 'form') {
       return {
         schemaArg: `z.object({ ${param.name}: ${zodType} })`,
+        argument: 'path-object',
         paramList: `{ ${param.name} }`,
         args,
       };
     }
     return {
       schemaArg: zodType,
+      argument: 'path',
       paramList: param.name,
       args,
     };
@@ -766,6 +779,7 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     const paramNames = pathParams.map(p => p.name);
     return {
       schemaArg: `z.object({ ${pathParams.map(pathField).join(', ')} })`,
+      argument: 'path-object',
       paramList: `{ ${paramNames.join(', ')} }`,
       args: pathParams.map(p => clientArgument(p, p.name)),
     };
@@ -778,12 +792,14 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     if (op.isArrayBody) {
       return {
         schemaArg: `z.array(${op.requestBodySchema})`,
+        argument: 'required',
         paramList: 'request',
         args: [{ name: bodyName, value: bodyArg(`${typeName}[]`, false, '[]', config) }],
       };
     }
     return {
       schemaArg: bodyOptional ? `${op.requestBodySchema}.optional()` : op.requestBodySchema!,
+      argument: bodyOptional ? 'omittable' : 'required',
       paramList: 'request',
       args: [{ name: bodyName, value: bodyArg(typeName, bodyOptional, '{}', config) }],
     };
@@ -796,6 +812,7 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     const schemaArg = bodyOptional ? `${inline.zodSchema}.optional()` : inline.zodSchema;
     return {
       schemaArg,
+      argument: bodyOptional ? 'omittable' : 'required',
       paramList: 'request',
       args: [{ name: bodyName, value: bodyArg(inline.tsType, bodyOptional, inline.emptyValue ?? '{}', config) }],
     };
@@ -817,6 +834,7 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     const params = [...pathParams, ...queryParams];
     return {
       schemaArg: `z.object({ ${fields.join(', ')} })`,
+      argument: 'required',
       paramList: `{ ${[...params.map(p => p.name), 'request'].join(', ')} }`,
       args: [...params.map(p => clientArgument(p, p.name)), { name: bodyName, value: requestArg }],
     };
@@ -827,6 +845,8 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     const fields = [...pathParams.map(pathField), ...queryParams.map(p => queryField(p, config))];
     return {
       schemaArg: `z.object({ ${fields.join(', ')} })`,
+      argument: 'required',
+      pathAccessPrefix: 'params.',
       paramList: 'params',
       args: [...pathParams, ...queryParams].map(p => clientArgument(p, `params.${p.name}`)),
     };
@@ -841,6 +861,7 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
     const access = anyRequired ? 'params.' : 'params?.';
     return {
       schemaArg: anyRequired ? objectSchema : `${objectSchema}.optional()`,
+      argument: anyRequired ? 'required' : 'omittable',
       paramList: 'params',
       args: queryParams.map(p => clientArgument(p, `${access}${p.name}`)),
     };
@@ -849,6 +870,7 @@ function mapParameters(op: OperationInfo, config: GeneratorConfig): {
   // No params
   return {
     schemaArg: '',
+    argument: 'omittable',
     paramList: '',
     args: [],
   };

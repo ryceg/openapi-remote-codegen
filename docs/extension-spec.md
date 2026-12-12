@@ -161,12 +161,13 @@ await refreshInvalidated('update', [
 ]);
 ```
 
-- The **fixed key** the generator can name on its own. It is emitted when the query
-  takes no path parameters and no required query parameter (naming the no-argument
-  key), or when the mutation can supply every path parameter the query takes, matched
-  by name. A query keyed by path
-  *and* query parameters together gets no fixed-key refresh, because the mutation
-  cannot know the query half.
+- The **fixed key** the generator can name on its own. It is `undefined`, the
+  no-argument key, when the query's argument may be omitted: no parameters, only
+  optional query parameters, or only an optional body. It is the path parameters
+  (bare for one, an object for several) when the query takes nothing else and the
+  mutation can supply every one, matched by name. Any other query gets no fixed key,
+  because its argument holds a value only the client knows: a required query
+  parameter, a required body, or a query parameter or body beside a path parameter.
 - `requested(fn, Infinity).refreshAll()`, which refreshes every cached key the client
   asked for. This is the only way to reach a subscription that passes arguments the
   mutation knows nothing about: `getBodyWeights({ count: 100, skip: 0 })` is not the
@@ -180,7 +181,7 @@ await refreshInvalidated('update', [
   It costs nothing when the client asked for nothing, and the refreshed data rides
   back in the mutation's own response rather than in a second round-trip.
 
-`.updates()` cannot be emitted by the generator — it is a method on the client-side
+`.updates()` cannot be emitted by the generator. It is a method on the client-side
 mutation promise, and the server wrapper throws if it is called there.
 
 ### Failure of a refresh never fails the mutation

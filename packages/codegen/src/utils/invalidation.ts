@@ -135,6 +135,29 @@ export function planFileInvalidations(
 }
 
 /**
+ * What a caller must pass a generated query function, decided where the
+ * function's schema is built so the two cannot disagree.
+ *
+ * - `omittable`: the argument may be left out, so `undefined` names the key.
+ * - `required`: the argument carries a value only the client knows (a required
+ *   query parameter or body, or a path parameter beside either).
+ * - `path`: one path parameter, passed bare.
+ * - `path-object`: path parameters only, passed as an object keyed by name.
+ */
+export type QueryArgument = 'omittable' | 'required' | 'path' | 'path-object';
+
+/**
+ * What a caller needs to know about a generated function's parameters: the
+ * shape of the argument it takes, and, for a mutation, where its handler finds
+ * its path parameters. Undefined `pathAccessPrefix` means they are bound bare;
+ * `params.` means path and query parameters arrive as one undestructured object.
+ */
+export interface ParameterShape {
+  argument: QueryArgument;
+  pathAccessPrefix?: 'params.';
+}
+
+/**
  * The refresh expressions for one mutation, as thunks for `refreshInvalidated`.
  *
  * A query cache is keyed per argument, so each target needs two: the key the
@@ -146,14 +169,19 @@ export function planFileInvalidations(
  */
 export function refreshThunks(
   declaringOp: OperationInfo,
-  targets: InvalidationTarget[]
+  targets: InvalidationTarget[],
+  shapeOf: (operation: OperationInfo) => ParameterShape
 ): string[] {
-  const availablePathParams = pathParamAccess(declaringOp);
+  const availablePathParams = pathParamAccess(declaringOp, shapeOf(declaringOp));
 
   const thunks: string[] = [];
 
   for (const target of targets) {
-    const fixedKeyArg = fixedKeyArgument(target.operation, availablePathParams);
+    const fixedKeyArg = fixedKeyArgument(
+      target.operation,
+      shapeOf(target.operation).argument,
+      availablePathParams
+    );
     if (fixedKeyArg !== undefined) {
       thunks.push(`() => ${target.localName}(${fixedKeyArg}).refresh()`);
     }
@@ -163,44 +191,40 @@ export function refreshThunks(
   return thunks;
 }
 
-/**
- * How the mutation's handler reaches each of its path parameters: bare where
- * `buildParameterMapping` destructures them, through `params` where path and
- * query parameters arrive as one undestructured object.
- */
-function pathParamAccess(declaringOp: OperationInfo): ReadonlyMap<string, string> {
-  const pathParams = declaringOp.parameters.filter((p) => p.in === 'path');
-  const hasQuery = declaringOp.parameters.some((p) => p.in === 'query');
-  const hasBody = !!declaringOp.requestBodySchema || !!declaringOp.inlineRequestBody;
-  const viaParams = hasQuery && !hasBody;
-
-  return new Map(pathParams.map((p) => [p.name, viaParams ? `params.${p.name}` : p.name]));
+/** How the mutation's handler reaches each of its path parameters. */
+function pathParamAccess(
+  declaringOp: OperationInfo,
+  { pathAccessPrefix }: ParameterShape
+): ReadonlyMap<string, string> {
+  return new Map(
+    declaringOp.parameters
+      .filter((p) => p.in === 'path')
+      .map((p) => [p.name, `${pathAccessPrefix ?? ''}${p.name}`])
+  );
 }
 
 /**
  * The argument a fixed-key refresh passes the query, or undefined when the
  * mutation cannot name a key anything would be holding.
  *
- * The branches mirror the argument shapes `buildParameterMapping` gives a query,
- * since the call has to satisfy the signature it generated. Partial path
- * parameters are refused rather than guessed: a key assembled from some of them
- * belongs to no subscription. A query keyed by path *and* query parameters is
- * refused for the same reason — the mutation cannot know the query half, and so
- * is a query whose required query parameter makes its argument required.
+ * A key is named only when the mutation can supply all of it: an omittable
+ * argument is `undefined`, and path parameters are matched by name. A required
+ * argument, and a partial set of path parameters, name no key, since one
+ * assembled from a guess belongs to no subscription.
  */
 function fixedKeyArgument(
   target: OperationInfo,
+  argument: QueryArgument,
   availablePathParams: ReadonlyMap<string, string>
 ): string | undefined {
-  const pathParams = target.parameters.filter((p) => p.in === 'path');
-  const queryParams = target.parameters.filter((p) => p.in === 'query');
+  if (argument === 'omittable') return 'undefined';
+  if (argument === 'required') return undefined;
 
-  if (pathParams.length === 0) return queryParams.some((p) => p.required) ? undefined : 'undefined';
-  if (queryParams.length > 0) return undefined;
+  const pathParams = target.parameters.filter((p) => p.in === 'path');
   if (!pathParams.every((p) => availablePathParams.has(p.name))) return undefined;
 
   const access = (name: string) => availablePathParams.get(name)!;
-  if (pathParams.length === 1) return access(pathParams[0].name);
+  if (argument === 'path') return access(pathParams[0].name);
 
   return `{ ${pathParams
     .map((p) => (access(p.name) === p.name ? p.name : `${p.name}: ${access(p.name)}`))
