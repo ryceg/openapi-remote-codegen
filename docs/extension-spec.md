@@ -163,11 +163,12 @@ await refreshInvalidated('update', [
 
 - The **fixed key** the generator can name on its own. It is `undefined`, the
   no-argument key, when the query's argument may be omitted: no parameters, only
-  optional query parameters, or only an optional body. It is the path parameters
-  (bare for one, an object for several) when the query takes nothing else and the
-  mutation can supply every one, matched by name. Any other query gets no fixed key,
-  because its argument holds a value only the client knows: a required query
-  parameter, a required body, or a query parameter or body beside a path parameter.
+  optional query parameters, or only an optional body that is not an array. It is
+  the path parameters (bare for one, an object for several) when the query takes
+  nothing else and the mutation can supply every one, matched by name. Any other
+  query gets no fixed key, because its argument holds a value only the client
+  knows: a required query parameter, a required or array body, or a query parameter
+  or body beside another parameter.
 - `requested(fn, Infinity).refreshAll()`, which refreshes every cached key the client
   asked for. This is the only way to reach a subscription that passes arguments the
   mutation knows nothing about: `getBodyWeights({ count: 100, skip: 0 })` is not the

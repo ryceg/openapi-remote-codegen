@@ -140,7 +140,8 @@ export function planFileInvalidations(
  *
  * - `omittable`: the argument may be left out, so `undefined` names the key.
  * - `required`: the argument carries a value only the client knows (a required
- *   query parameter or body, or a path parameter beside either).
+ *   query parameter, a required or array body, or a query parameter or body
+ *   beside another parameter).
  * - `path`: one path parameter, passed bare.
  * - `path-object`: path parameters only, passed as an object keyed by name.
  */
