@@ -162,8 +162,9 @@ await refreshInvalidated('update', [
 ```
 
 - The **fixed key** the generator can name on its own. It is emitted when the query
-  takes no path parameters (naming the no-argument key), or when the mutation can
-  supply every path parameter the query takes, matched by name. A query keyed by path
+  takes no path parameters and no required query parameter (naming the no-argument
+  key), or when the mutation can supply every path parameter the query takes, matched
+  by name. A query keyed by path
   *and* query parameters together gets no fixed-key refresh, because the mutation
   cannot know the query half.
 - `requested(fn, Infinity).refreshAll()`, which refreshes every cached key the client

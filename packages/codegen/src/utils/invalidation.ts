@@ -185,7 +185,8 @@ function pathParamAccess(declaringOp: OperationInfo): ReadonlyMap<string, string
  * since the call has to satisfy the signature it generated. Partial path
  * parameters are refused rather than guessed: a key assembled from some of them
  * belongs to no subscription. A query keyed by path *and* query parameters is
- * refused for the same reason — the mutation cannot know the query half.
+ * refused for the same reason — the mutation cannot know the query half, and so
+ * is a query whose required query parameter makes its argument required.
  */
 function fixedKeyArgument(
   target: OperationInfo,
@@ -194,7 +195,7 @@ function fixedKeyArgument(
   const pathParams = target.parameters.filter((p) => p.in === 'path');
   const queryParams = target.parameters.filter((p) => p.in === 'query');
 
-  if (pathParams.length === 0) return 'undefined';
+  if (pathParams.length === 0) return queryParams.some((p) => p.required) ? undefined : 'undefined';
   if (queryParams.length > 0) return undefined;
   if (!pathParams.every((p) => availablePathParams.has(p.name))) return undefined;
 

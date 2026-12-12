@@ -255,6 +255,19 @@ describe('refreshThunks', () => {
     expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
   });
 
+  it('names no fixed key for a query with a required query parameter', () => {
+    // Its argument object is required, so `target(undefined)` would not typecheck.
+    const target = op({
+      operationId: 'X_GetRange',
+      parameters: [
+        { name: 'startDate', in: 'query', required: true, type: 'string' },
+        { name: 'count', in: 'query', required: false, type: 'integer' },
+      ],
+    });
+
+    expect(thunksFor(target)).toEqual(['() => requested(target, Infinity).refreshAll()']);
+  });
+
   it('still names the no-argument key for a query taking only query parameters', () => {
     const target = op({
       operationId: 'X_GetAll',
